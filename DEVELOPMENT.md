@@ -1,52 +1,45 @@
 # 开发指南
 
-使用 JDK 17、Android SDK platform 37，以及 Android 模拟器或 USB 连接的实体设备。Gradle Wrapper 会下载所需 Gradle 版本。
+在仓库根目录运行命令。构建需要 JDK 17 和 Android SDK Platform 37。Gradle Wrapper 会下载所需的 Gradle 版本，版本由 [Wrapper 配置](gradle/wrapper/gradle-wrapper.properties)固定。需要运行设备测试或安装 APK 时，准备 Android 模拟器或已启用 USB 调试的实体设备。
 
-Ktor 3.6 使用 OkHttp 5.5，其 Android 构件要求 compileSdk 37。Ktor BOM 将 Koog 间接依赖的 content-negotiation 和 serialization 构件与传输层版本对齐。
+## 构建与常规测试
+
+以 `main` 为目标的 PR 会触发 [Test 工作流](.github/workflows/test.yml)，运行 Debug 单元测试和 lint。本地可以同时构建 Debug 应用与测试 APK，后者供截图测试执行器使用。
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
 ```
 
+连接设备后运行常规 instrumentation 测试。套件使用模拟 HTTP 传输，覆盖财务、识别设置和 Koog 从图像到表单再到数据库的流程。需要外部夹具或真实提供方的测试由下文的截图执行器准备。
+
 ```sh
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-Windows 使用 `gradlew.bat`。为 Gradle 选择设备时设置 `ANDROID_SERIAL`，并将相同 serial 传给 Python 执行器。整个 UI 测试期间保持实体设备解锁且唤醒：休眠或锁屏会阻止 Compose 生命周期收集器运行。测试后恢复临时保持唤醒设置。设备套件安装独立 Debug 应用，并重置其测试数据库；使用没有重要 Debug 数据的设备。
+Windows 使用 `.\gradlew.bat`。为 Gradle 选择设备时设置 `ANDROID_SERIAL`，并将同一序列号传给截图执行器。整个 UI 测试期间保持实体设备解锁且唤醒，休眠或锁屏会阻止 Compose 生命周期收集器运行。测试后恢复临时保持唤醒设置。设备套件安装独立 Debug 应用并重置其测试数据库。请使用没有重要 Debug 数据的设备。
 
 ## Release 构建弃用检查
 
-Release 工作流会分别输出 `assembleAlpha`（分支）和 `assembleRelease`（tag）的 Gradle 警告。本地复现两条构建路径：
+[Release 工作流](.github/workflows/release.yml)在推送至 `main` 或手动运行时执行 `assembleAlpha`，并上传 `summer-alpha` 工作流产物。发布 GitHub Release 时，工作流执行 `assembleRelease`，并将 APK 附到该 Release。两个构建均输出完整的 Gradle 警告。
+
+本地检查两条构建路径时，先运行带堆栈的命令定位警告调用方，再重复运行检查配置缓存是否复用。
 
 ```sh
 ./gradlew assembleAlpha assembleRelease --warning-mode all --stacktrace
 ./gradlew assembleAlpha assembleRelease --warning-mode all
 ```
 
-首次运行必须配置项目，才能诊断插件调用。如果已有配置缓存，可在诊断运行中使用 `--no-configuration-cache`，随后再次运行上面的命令，检查缓存保存和复用。`--stacktrace` 包含弃用 API 的调用方。不要在发布工作流中压制警告或关闭配置缓存来隐藏插件问题。
+诊断插件调用需要重新配置项目。已有配置缓存时，可在诊断命令中临时加上 `--no-configuration-cache`，然后使用上面的命令检查缓存保存和复用。发布工作流应保留警告输出和配置缓存。
 
-针对 [issue #23](https://github.com/storytellerF/summer/issues/23)，Gradle 9.8.1 与 AGP 9.1.1 在 `VariantDependenciesBuilder.build` 复现了 `dependency_project_notation`：AGP 将 `Project` 作为依赖声明传入，这在 Gradle 10 中会成为错误。升级到 AGP 9.4.1 后该警告消失；上游 main 已包含此升级。PR 保留上游的 AGP 9.4.1 和 Gradle 9.8.2，不重复或回退依赖更新。这些构建没有发现项目脚本调用弃用 API。
-
-剩余的 `Configuration.setVisible(boolean)` 警告针对 **Gradle 11**，不是 10：
-
-| 归属／版本 | 诊断栈中的调用方 | 后续处理 |
-| --- | --- | --- |
-| AGP 9.4.1 | `BasePlugin`（JDK image、lint 和 Android test 配置）、`SourceSetManager.createConfiguration`、`TaskManager.createCoreLibraryDesugaringConfig`、`VariantDependenciesBuilder.build`、`BaseJavaPreCompileTaskCreationConfig.createKaptOrKspClassPath`、`UtpTestUtilsKt.maybeCreateUtpConfigurations` | 升级 AGP 时重新检查；9.4.1 仍包含这些调用。 |
-| KSP 2.3.12 | `KspConfigurations` 构造函数和 `createConfiguration`、`KspSubpluginKt.markResolvable` | [KSP #3234](https://github.com/google/ksp/issues/3234)，由 [#3237](https://github.com/google/ksp/pull/3237) 修复；修复已合并，但未包含在 2.3.12 中。有包含修复的版本后升级。 |
-
-AGP 9.4.1 下，Alpha（启用缩减）和 Release APK 组装均通过，重复构建复用了配置缓存。在上游 Gradle 9.8.2 上也通过两种构建及全部 68 个 `testDebugUnitTest` 测试；`lintDebug` 完成，结果为 0 个错误和 13 个警告。APK ZIP 完整性检查通过，包括 manifest 和 DEX 条目。缺少 release 签名变量时，本地验证生成未签名 APK，不验证生产密钥库，也不发布版本。更新插件时，除了警告文字，还要持续检查 APK 输出和缓存行为。
-
-标准 instrumentation 套件使用模拟 HTTP 传输层，覆盖财务、识别设置及 Koog 从图像到表单再到数据库的路径。真实 OpenRouter 测试只有通过下方执行器显式准备后才会运行，否则跳过。
+更新插件时，检查警告调用方、APK 完整性（含 manifest 和 DEX）及缓存行为。未配置 Release 签名时，本地构建生成未签名 APK，只用于检查构建输出。当前 AGP 和 KSP 版本见[版本目录](gradle/libs.versions.toml)。Gradle 10 的 `dependency_project_notation` 和 Gradle 11 的 `Configuration.setVisible(boolean)` 的历史排查见 [#23](https://github.com/storytellerF/summer/issues/23) 和 [#26](https://github.com/storytellerF/summer/pull/26)。
 
 ## OpenRouter 图像测试
 
-通过环境的机密配置，将 `OPENROUTER_API_KEY` 设置到测试进程环境。不要将其写入 Gradle properties、源码、instrumentation 参数、shell 历史或 APK。连接设备后运行：
+按[截图执行器通用选项](#截图执行器通用选项)配置 API key。连接设备后运行合成余额图片测试。
 
 ```sh
 python3 scripts/test-openrouter.py --serial emulator-5554
 ```
-
-机密使用其他环境变量名时，传入 `--key-env VARIABLE_NAME`。执行器检查 OpenRouter 当前模型目录，选择支持图像输入、结构化输出，且 prompt/completion 价格均为零的 `:free` 模型。`--model MODEL_ID` 可选择其他符合条件的模型；不会自动切换到付费模型。免费服务仍可能要求账户权限，并有速率或容量限制。
 
 测试真实应用截图时，将公开的开发者演示图片下载到仓库之外，人工核查余额，再同时提供图片和预期金额：
 
@@ -64,13 +57,25 @@ python3 scripts/test-openrouter.py --serial emulator-5554 \
 | 上面链接的 Cashew 主页截图 | -41.54 | 通过 |
 | [产品更新](https://monzo.com/blog/2016/08/08/updated-design)中的 [Monzo 产品截图](https://www.monzo.com/static/images/blog/2016-08-04-updated-design/design.png) | 1031.25 | 通过 |
 
-验证期间，真实服务偶尔返回上游 HTTP 429。错误报告不会暴露响应正文或凭据；容量可用时可重试此可选测试。标准套件运行离线设备回归测试；未准备的真实服务和外部截图测试会跳过，由脚本单独执行。
+真实服务返回上游 HTTP 429 时，可以等服务容量恢复后重试。错误报告会隐藏响应正文和凭据。
 
 执行器构建并安装 debug APK，通过 stdin 将 key 写入应用私有临时文件，再调用真实 instrumentation 测试。测试生成合成负余额图片，通过生产编码器和 Koog 客户端，调用图片选择器使用的同一 ViewModel 操作，检查渲染金额，再经表单保存到 Room。系统图片选择器导航不在此测试范围内。测试恢复原提供方配置并移除夹具；执行器还会在 `finally` 中删除临时 key 文件和截图，包括失败情况。
 
-两个 Python 执行器会自动使用 Windows Gradle Wrapper。两个 Debug APK 都已构建时，可使用 `--skip-build`。测试账户默认使用 CNY；通过 `--currency` 指定截图账户货币，例如 Cashew 用 USD，Monzo 用 GBP。模型必须当前支持图像和原生 JSON Schema；有免费模型并不意味着支持 schema。截图通过 ADB stdin 以 base64 传输，并在设备上核验 SHA-256，避免 Windows 二进制 stdin 损坏。凭据不会进入命令参数或日志。设备没有互联网时，可通过 `adb -s SERIAL reverse tcp:PORT tcp:PORT` 转发外部 HTTP CONNECT 代理，再向任一执行器传入 `--proxy-port PORT`。这只改变 instrumentation 测试传输层，保留正常 TLS 和证书验证；测试后必须移除 ADB reverse 映射并停止代理。
+测试上表的截图时，用 `--currency USD` 选择 Cashew 的 USD Wallet，用 `--currency GBP` 测试 Monzo。
+
+## 截图执行器通用选项
+
+两个截图执行器需要 Python 3 和 PATH 中的 `adb`。用 `--serial` 选择设备，省略时使用 `ANDROID_SERIAL`，未设置则使用 `emulator-5554`。执行器在 Windows 上会自动调用 Windows Gradle Wrapper。已构建 Debug 应用和测试 APK 时，可传入 `--skip-build`。使用 `--currency ISO_CODE` 指定测试账户的货币，默认是 CNY。外部截图通过 ADB stdin 以 base64 传输，并在设备端核验 SHA-256，避免 Windows 二进制 stdin 损坏。
+
+使用真实 OpenRouter 时，通过环境的机密配置将 `OPENROUTER_API_KEY` 提供给测试进程。机密使用其他变量名时，传入 `--key-env VARIABLE_NAME`。请勿将密钥写入 Gradle properties、源码、instrumentation 参数、shell 历史或 APK。执行器通过 stdin 将凭据写入应用私有且不参与备份的临时文件，并在 `finally` 中移除。
+
+执行器检查 OpenRouter 当前的模型目录。默认模型须支持图片输入和原生 JSON Schema，标记为 `:free`，且 prompt 和 completion 定价均为零。用 `--model MODEL_ID` 选择其他符合条件的模型。要显式测试付费模型，可传入 `--model google/gemini-2.5-flash-lite --allow-paid-model`，交易测试还需添加 `--live`。付费模型同样需要支持图片输入和结构化输出。免费服务仍可能要求账户权限，并受速率或容量限制。
+
+设备没有互联网连接时，可通过 `adb -s SERIAL reverse tcp:PORT tcp:PORT` 转发外部 HTTP CONNECT 代理，再向执行器传入 `--proxy-port PORT`。这只改变 instrumentation 测试传输层，并保留 TLS 和证书验证。测试后必须移除 ADB reverse 映射并停止代理。
 
 ## 识别架构
+
+Ktor 3.6 使用 OkHttp 5.5，其 Android 构件要求 compileSdk 37。Ktor BOM 将 Koog 间接依赖的 content-negotiation 和 serialization 构件与传输层版本对齐。
 
 `ConfiguredImageAnalyzer` 为每个请求保存识别设置快照，再分派给 LLMD 适配层或 `KoogImageRecognizer`。现有 LLMD 目标流仍决定哪个已安装包接收 IPC 和授权请求。两条路径共用 `RecognitionImageEncoder`，限制图片解码规模，缩放到 1600 像素，并将 JPEG 负载限制为 500 KB。Koog 在 Android 上显式使用 Ktor OkHttp 传输层；每个请求后关闭客户端和传输层，并传播取消。现在只保留多余额和交易识别接口；旧的单值余额接口及零值回退已移除。两个后端共用英文提示词和结构 schema。Koog 通过 `LLMParams.Schema.JSON.Standard` 发送原生 JSON Schema：Chat Completions 使用严格的 `response_format`，Responses 使用 `text.format`，Claude 使用 `output_config.format`。OpenRouter 路由要求支持相应参数。Schema 不受支持时直接失败，不用文本重试。由于 Claude 不支持 schema 的 `maxItems`，数组行数上限仍由解析器检查。
 
@@ -139,11 +144,9 @@ python3 scripts/test-transactions.py --serial emulator-5554 \
   --image /tmp/alipay-detail.png --expected-json /tmp/alipay-detail.expected.json
 ```
 
-执行器构建 APK，按需安装，通过 stdin 将外部夹具传入应用私有、不参与备份的文件，再运行截图测试并移除夹具。APK 已构建时使用 `--skip-build`。使用 `--currency ISO_CODE` 验证其他账户货币；默认 CNY 账户有意拒绝 Sylq 欧元夹具。空结果预期必须由解析器的识别拒绝满足；网络、提供方和图片解码失败必须让测试失败，不能算作成功的货币过滤。外部截图测试整体允许 180 秒，覆盖生产客户端 90 秒请求限制及 UI 审核和持久化；协程测试默认的 60 秒会过早取消合法但较慢的提供方请求。默认模拟 API 响应使用人工核查的预期 JSON：验证生产编码器、Koog 图像请求、可编辑预览、确认、重复处理、Room 持久化和保留图片字节；这**不能**验证模型识别准确性。
+执行器构建 APK，按需安装，通过 stdin 将外部夹具传入应用私有、不参与备份的文件，再运行截图测试并移除夹具。默认 CNY 账户有意拒绝 Sylq 欧元夹具。其他货币和复用 APK 的参数见[截图执行器通用选项](#截图执行器通用选项)。空结果预期必须由解析器的识别拒绝满足；网络、提供方和图片解码失败必须让测试失败，不能算作成功的货币过滤。外部截图测试整体允许 180 秒，覆盖生产客户端 90 秒请求限制及 UI 审核和持久化；协程测试默认的 60 秒会过早取消合法但较慢的提供方请求。默认模拟 API 响应使用人工核查的预期 JSON：验证生产编码器、Koog 图像请求、可编辑预览、确认、重复处理、Room 持久化和保留图片字节；这**不能**验证模型识别准确性。
 
-在测试进程环境配置 `OPENROUTER_API_KEY`，再添加 `--live`，可使用相同预期测试真实识别。`--key-env` 指定其他机密变量名；`--model` 选择符合条件的免费图像模型，并根据当前目录验证。Key 通过 stdin 进入应用私有、不参与备份的临时文件，在 `finally` 中移除。
-
-两个执行器默认使用免费模型。显式测试付费模型时，传入 `--model google/gemini-2.5-flash-lite --allow-paid-model`（交易测试还需 `--live`）。执行器仍检查图像和结构化输出支持，不会自动切换到付费模型。
+按[截图执行器通用选项](#截图执行器通用选项)配置 API key，再添加 `--live`，可使用相同的预期结果测试真实 OpenRouter 识别。
 
 两个执行器都支持 `--llmd debug`（或 `release`/`alpha`），通过 Binder IPC 对已安装 LLMD 模型执行截图、预览和持久化断言。交易执行器使用它替代 `--live`。运行前在该 LLMD 构建中授权 `com.storytellerf.summer.debug`；模型缺失、授权失败或识别错误都会使测试失败。在 LLMD 中显式选择已导入模型并开启模型服务。Summer 使用 Ready 服务实际报告的 `activeModel`，没有硬编码 LLMD 模型、首模型选择或模型回退。服务为 Off 时立即失败，并提示打开 LLMD；绑定和健康检查不能启动引擎。
 
