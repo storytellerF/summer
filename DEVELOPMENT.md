@@ -6,7 +6,7 @@ Compose BOM 2026.12.00 包含要求 compileSdk 37.1 的 Compose Android 构件�
 
 ## 构建与常规测试
 
-以 `main` 为目标的 PR 会触发 [Test 工作流](.github/workflows/test.yml)，运行 Debug 单元测试和 lint。本地可以同时构建 Debug 应用与测试 APK，后者供截图测试执行器使用。
+推送到 `main` 或向该分支提交 PR 会触发 [Test 工作流](.github/workflows/test.yml)，运行 Debug 单元测试和 lint。本地可以同时构建 Debug 应用与测试 APK，后者供截图测试执行器使用。
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
@@ -22,7 +22,7 @@ Windows 使用 `.\gradlew.bat`。为 Gradle 选择设备时设置 `ANDROID_SERIA
 
 ## Release 构建弃用检查
 
-[Release 工作流](.github/workflows/release.yml)在推送至 `main` 或手动运行时执行 `assembleAlpha`，并上传 `summer-alpha` 工作流产物。发布 GitHub Release 时，工作流执行 `assembleRelease`，并将 APK 附到该 Release。两个构建均输出完整的 Gradle 警告。
+[主分支构建](.github/workflows/main.yml)在推送至 `main` 或手动运行并通过检查后调用[共享构建](.github/workflows/build.yml)，执行 `assembleAlpha`，并上传 `summer-alpha` 工作流产物。发布 GitHub Release 时，[Release 工作流](.github/workflows/release.yml)从标签重新构建，只读恢复依赖缓存，执行 `assembleRelease`，并将 APK 附到该 Release。两个构建均输出完整的 Gradle 警告。
 
 本地检查两条构建路径时，先运行带堆栈的命令定位警告调用方，再重复运行检查配置缓存是否复用。
 
